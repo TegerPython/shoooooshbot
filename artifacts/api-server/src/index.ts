@@ -1,5 +1,6 @@
 import app from "./app";
 import { logger } from "./lib/logger";
+import { startBot } from "./bot/index";
 
 const rawPort = process.env["PORT"];
 
@@ -22,4 +23,12 @@ app.listen(port, (err) => {
   }
 
   logger.info({ port }, "Server listening");
+
+  const token = process.env["TELEGRAM_BOT_TOKEN"];
+  if (!token) {
+    logger.warn("TELEGRAM_BOT_TOKEN not set — WhisperBot will not start");
+    return;
+  }
+
+  startBot(token);
 });
