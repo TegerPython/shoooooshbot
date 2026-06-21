@@ -14,7 +14,7 @@ export interface Whisper {
   voiceFileId: string;
   groupId: number;
   groupMessageId: number | null;
-  opened: boolean;
+  openedKeys: Set<string>;
   burned: boolean;
   createdAt: number;
 }
@@ -23,14 +23,14 @@ const TTL_MS = 24 * 60 * 60 * 1000;
 const store = new Map<string, Whisper>();
 
 export function saveWhisper(
-  data: Omit<Whisper, "id" | "createdAt" | "opened" | "burned" | "groupMessageId">,
+  data: Omit<Whisper, "id" | "createdAt" | "openedKeys" | "burned" | "groupMessageId">,
 ): string {
   const id = randomUUID();
   store.set(id, {
     ...data,
     id,
     createdAt: Date.now(),
-    opened: false,
+    openedKeys: new Set(),
     burned: false,
     groupMessageId: null,
   });
@@ -46,9 +46,20 @@ export function setGroupMessageId(id: string, messageId: number): void {
   if (w) w.groupMessageId = messageId;
 }
 
-export function markOpened(id: string): void {
-  const w = store.get(id);
-  if (w) w.opened = true;
+export function isOpenedBy(whisper: Whisper, clickerId: number, clickerUsername: string): boolean {
+  return (
+    whisper.openedKeys.has(`id:${clickerId}`) ||
+    (clickerUsername !== "" && whisper.openedKeys.has(`u:${clickerUsername}`))
+  );
+}
+
+export function markOpenedBy(whisper: Whisper, clickerId: number, clickerUsername: string, verifiedById: boolean): void {
+  const key = verifiedById ? `id:${clickerId}` : `u:${clickerUsername}`;
+  whisper.openedKeys.add(key);
+}
+
+export function allOpened(whisper: Whisper): boolean {
+  return whisper.openedKeys.size >= whisper.recipientIds.length;
 }
 
 export function markBurned(id: string): void {
