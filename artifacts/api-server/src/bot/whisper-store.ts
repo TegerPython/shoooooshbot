@@ -22,6 +22,23 @@ export interface Whisper {
 const TTL_MS = 24 * 60 * 60 * 1000;
 const store = new Map<string, Whisper>();
 
+// ── Stats ──────────────────────────────────────────────────────────────────
+const groupsSeen = new Set<number>();
+let whispersToday = 0;
+let lastResetDate = new Date().toDateString();
+
+function tickStats(groupId: number): void {
+  groupsSeen.add(groupId);
+  const today = new Date().toDateString();
+  if (today !== lastResetDate) { whispersToday = 0; lastResetDate = today; }
+  whispersToday++;
+}
+
+export function getStats(): { groups: number; today: number } {
+  return { groups: groupsSeen.size, today: whispersToday };
+}
+
+// ── CRUD ───────────────────────────────────────────────────────────────────
 export function saveWhisper(
   data: Omit<Whisper, "id" | "createdAt" | "openedKeys" | "burned" | "groupMessageId">,
 ): string {
@@ -34,6 +51,7 @@ export function saveWhisper(
     burned: false,
     groupMessageId: null,
   });
+  tickStats(data.groupId);
   return id;
 }
 
@@ -53,13 +71,33 @@ export function isOpenedBy(whisper: Whisper, clickerId: number, clickerUsername:
   );
 }
 
-export function markOpenedBy(whisper: Whisper, clickerId: number, clickerUsername: string, verifiedById: boolean): void {
+export function markOpenedBy(
+  whisper: Whisper,
+  clickerId: number,
+  clickerUsername: string,
+  verifiedById: boolean,
+): void {
   const key = verifiedById ? `id:${clickerId}` : `u:${clickerUsername}`;
   whisper.openedKeys.add(key);
 }
 
 export function allOpened(whisper: Whisper): boolean {
   return whisper.openedKeys.size >= whisper.recipientIds.length;
+}
+
+export function getOpenedNames(whisper: Whisper): string[] {
+  const names: string[] = [];
+  for (let i = 0; i < whisper.recipientIds.length; i++) {
+    const rid = whisper.recipientIds[i]!;
+    const runame = whisper.recipientUsernames[i] ?? "";
+    const rname = whisper.recipientNames[i] ?? "";
+    if (rid !== -1 && whisper.openedKeys.has(`id:${rid}`)) {
+      names.push(rname);
+    } else if (runame && whisper.openedKeys.has(`u:${runame}`)) {
+      names.push(rname);
+    }
+  }
+  return names;
 }
 
 export function markBurned(id: string): void {

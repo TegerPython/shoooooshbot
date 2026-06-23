@@ -1,64 +1,131 @@
 import type { Bot, Context, NextFunction } from "grammy";
 import { InlineKeyboard } from "grammy";
+import { getStats } from "./whisper-store";
 
 const CB = {
-  TUTORIAL_VOICE: "t:voice",
-  TUTORIAL_BACK:  "t:back",
+  LEARN:  "t:learn",
+  VOICE:  "t:voice",
+  EXAMPLES: "t:examples",
+  BACK:   "t:back",
 } as const;
 
-const BOT_NAME = "shoooooshbot";
+const BOT_USERNAME = "shoooooshbot";
 
-const WELCOME_TEXT =
-`👋 <b>WhisperBot</b>
-
-Send private messages in group chats — only your recipient sees it.
-
-<b>Commands:</b>
-/shush — quick text whisper (in a group)
-/whispervoice — anonymous voice note (reply in a group)
-/help — show this menu
-
-Tap a button below to try a format or learn more:`;
-
-export function welcomeKeyboard(): InlineKeyboard {
-  return new InlineKeyboard()
-    .switchInline("Single 🔒", `@username your secret message`)
-    .switchInline("Multi 👥", `@user1 @user2 your secret message`)
-    .row()
-    .switchInline("Reply 💬", `your secret message`)
-    .text("Voice 🎙️", CB.TUTORIAL_VOICE);
+function welcomeText(): string {
+  const { groups, today } = getStats();
+  return (
+    `👋 <b>Shush</b>\n\n` +
+    `Send private whispers inside group chats — only the right people can open them.\n\n` +
+    `━━━━━━━━━━━━━━━━━━━━\n\n` +
+    `Groups using Shush: <b>${groups || "—"}</b>\n` +
+    `Whispers sent today: <b>${today || "—"}</b>`
+  );
 }
 
-const VOICE_DEMO =
-`🎙️ <b>Voice Whisper</b>
+function welcomeKeyboard(): InlineKeyboard {
+  return new InlineKeyboard()
+    .text("📖 Learn", CB.LEARN)
+    .text("🎙 Voice Whispers", CB.VOICE)
+    .row()
+    .text("💬 Examples", CB.EXAMPLES)
+    .url("➕ Add To Group", `https://t.me/${BOT_USERNAME}?startgroup=true`);
+}
 
-In any group:
-1. Swipe-reply on someone's message
-2. Type <code>/whispervoice</code> and send
-3. I'll DM you asking for a voice note
-4. Record → send → I relay it anonymously
+// ── Tutorial screens (chat-style simulation, edit in-place) ────────────────
 
-<b>Recipient sees:</b>
-┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
-🎙️ <b>Voice message from [Name]</b>
-[ 🔊 Voice note ]
-┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄`;
+const LEARN_TEXT =
+`📖 <b>How it works</b>
+
+<b>You type in your group:</b>
+<code>@shushbot @john meet me outside</code>
+
+<b>Group sees:</b>
+
+🔒 Whisper
+For: John
+
+[ Open 📖 ]  [ Burn 🔥 ]
+
+<b>John taps Open →</b>
+💬 meet me outside
+
+<b>Anyone else taps →</b>
+🚫 Not for you`;
+
+const VOICE_TEXT =
+`🎙 <b>Voice Whisper</b>
+
+<b>In a group, reply to John's message:</b>
+<code>/whispervoice</code>
+
+<b>Group sees (auto-deletes in 5s):</b>
+📱 Alex check DM
+
+<b>Bot DMs you:</b>
+🎙 Send me a voice note
+
+<b>You record &amp; send → John gets in DM:</b>
+🎙 Voice message from Alex
+[ 🔊 Play ]
+
+<b>Bot confirms:</b>
+✅ Delivered`;
+
+const EXAMPLES_TEXT =
+`💬 <b>Examples</b>
+
+<b>Single:</b>
+<code>@shushbot @sara you free tonight?</code>
+
+🔒 Whisper
+For: Sara
+[ Open 📖 ]  [ Burn 🔥 ]
+
+─────────────
+
+<b>Multi:</b>
+<code>@shushbot @anna @mike party at mine</code>
+
+🔒 Whisper
+For: Anna, Mike
+[ Open 📖 ]
+
+Anna opens → 💬 party at mine
+Card: Read by: Anna
+
+Mike opens →
+📖 Whisper read
+
+─────────────
+
+<b>Reply whisper:</b>
+↩️ Swipe someone's message →
+<code>@shushbot can't say this out loud</code>
+
+🔒 Whisper
+For: [replied person]
+[ Open 📖 ]  [ Burn 🔥 ]`;
+
+const backKeyboard = () => new InlineKeyboard().text("← Back", CB.BACK);
+
+// ── Registration ───────────────────────────────────────────────────────────
 
 export function registerCommands(bot: Bot): void {
   const sendWelcome = async (ctx: Context) => {
-    await ctx.reply(WELCOME_TEXT, {
+    await ctx.reply(welcomeText(), {
       parse_mode: "HTML",
       reply_markup: welcomeKeyboard(),
     });
   };
 
-  // Auto-welcome when someone starts the bot DM for the first time
+  // Auto-welcome when user opens bot DM for the first time
   bot.on("my_chat_member", async (ctx: Context) => {
     const update = ctx.myChatMember;
     if (!update) return;
     const isPrivate = ctx.chat?.type === "private";
-    const wasNone = update.old_chat_member.status === "kicked" ||
-                    update.old_chat_member.status === "left";
+    const wasNone =
+      update.old_chat_member.status === "kicked" ||
+      update.old_chat_member.status === "left";
     const isNowMember = update.new_chat_member.status === "member";
     if (isPrivate && wasNone && isNowMember) await sendWelcome(ctx);
   });
@@ -73,34 +140,39 @@ export function registerCommands(bot: Bot): void {
     await sendWelcome(ctx);
   });
 
-  // Catch any unrecognised DM message and show welcome
+  // Any unrecognised DM text → show welcome
   bot.on("message", async (ctx: Context, next: NextFunction) => {
     if (ctx.chat?.type !== "private") return next();
     const text = (ctx.message as { text?: string } | undefined)?.text ?? "";
     if (text.startsWith("/")) return next();
-    // Only if the message isn't a voice (handled separately)
     if ((ctx.message as { voice?: unknown })?.voice) return next();
     await sendWelcome(ctx);
   });
 
-  // Tutorial callback: voice demo
+  // Tutorial callbacks — all edit in-place, no new messages
   bot.on("callback_query:data", async (ctx: Context, next: NextFunction) => {
     const data = ctx.callbackQuery?.data ?? "";
 
-    if (data === CB.TUTORIAL_BACK) {
+    if (data === CB.BACK) {
       await ctx.answerCallbackQuery();
-      await ctx.editMessageText(WELCOME_TEXT, {
+      await ctx.editMessageText(welcomeText(), {
         parse_mode: "HTML",
         reply_markup: welcomeKeyboard(),
       });
       return;
     }
 
-    if (data === CB.TUTORIAL_VOICE) {
+    const screens: Record<string, string> = {
+      [CB.LEARN]: LEARN_TEXT,
+      [CB.VOICE]: VOICE_TEXT,
+      [CB.EXAMPLES]: EXAMPLES_TEXT,
+    };
+
+    if (screens[data]) {
       await ctx.answerCallbackQuery();
-      await ctx.editMessageText(VOICE_DEMO, {
+      await ctx.editMessageText(screens[data]!, {
         parse_mode: "HTML",
-        reply_markup: new InlineKeyboard().text("← Back", CB.TUTORIAL_BACK),
+        reply_markup: backKeyboard(),
       });
       return;
     }
@@ -111,11 +183,9 @@ export function registerCommands(bot: Bot): void {
 
 export async function registerBotCommands(bot: Bot): Promise<void> {
   await bot.api.setMyCommands([
-    { command: "start",        description: "Welcome & tutorial" },
-    { command: "help",         description: "Show all commands" },
-    { command: "shush",        description: "Send a quick whisper (reply or @mention)" },
-    { command: "whispervoice", description: "Send an anonymous voice note (reply in a group)" },
+    { command: "start",        description: "Open menu" },
+    { command: "help",         description: "Open menu" },
+    { command: "shush",        description: "Quick whisper (reply or @mention)" },
+    { command: "whispervoice", description: "Anonymous voice note (reply in a group)" },
   ]);
 }
-
-export { BOT_NAME };
