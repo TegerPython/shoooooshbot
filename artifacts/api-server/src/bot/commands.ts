@@ -3,10 +3,10 @@ import { InlineKeyboard } from "grammy";
 import { getStats } from "./whisper-store";
 
 const CB = {
-  LEARN:  "t:learn",
-  VOICE:  "t:voice",
+  LEARN:    "t:learn",
+  VOICE:    "t:voice",
   EXAMPLES: "t:examples",
-  BACK:   "t:back",
+  BACK:     "t:back",
 } as const;
 
 const BOT_USERNAME = "shoooooshbot";
@@ -15,7 +15,12 @@ function welcomeText(): string {
   const { groups, today } = getStats();
   return (
     `👋 <b>Shush</b>\n\n` +
-    `Send private whispers inside group chats — only the right people can open them.\n\n` +
+    `Send private whispers in group chats — only the person you choose can open them.\n\n` +
+    `🔒 Text &amp; voice whispers\n` +
+    `🔥 Burn option — destroy before anyone reads it\n` +
+    `👥 Whisper to multiple people at once\n` +
+    `⏳ Messages expire after 24h — nothing stored permanently\n\n` +
+    `We don't log content. Your whispers stay yours.\n\n` +
     `━━━━━━━━━━━━━━━━━━━━\n\n` +
     `Groups using Shush: <b>${groups || "—"}</b>\n` +
     `Whispers sent today: <b>${today || "—"}</b>`
@@ -31,84 +36,94 @@ function welcomeKeyboard(): InlineKeyboard {
     .url("➕ Add To Group", `https://t.me/${BOT_USERNAME}?startgroup=true`);
 }
 
-// ── Tutorial screens (chat-style simulation, edit in-place) ────────────────
+// ── Tutorial screens ────────────────────────────────────────────────────────
 
 const LEARN_TEXT =
-`📖 <b>How it works</b>
+`📖 <b>What Shush does</b>
 
-<b>You type in your group:</b>
-<code>@shushbot @john meet me outside</code>
+Your message disappears and gets replaced by a locked card in the group. Only the person you chose can open it — everyone else is blocked.
 
-<b>Group sees:</b>
+━━━━━━━━━━━━━━━━
 
-🔒 Whisper
-For: John
+<b>[ Open 📖 ]</b>
+The recipient taps this to read your whisper privately in a popup. No one else sees it, ever.
 
-[ Open 📖 ]  [ Burn 🔥 ]
+<b>[ Burn 🔥 ]</b>
+The recipient destroys the whisper without reading it. Gone from the card and from memory instantly — not even you can retrieve it.
 
-<b>John taps Open →</b>
-💬 meet me outside
+━━━━━━━━━━━━━━━━
 
-<b>Anyone else taps →</b>
-🚫 Not for you`;
+🔒 Expires in 24h automatically
+✉️ Content is never logged or stored
+🚫 Never shared with third parties
+
+Got feedback or ideas? We're always improving.`;
 
 const VOICE_TEXT =
-`🎙 <b>Voice Whisper</b>
+`🎙 <b>Voice Whisper — Live scenario</b>
 
-<b>In a group, reply to John's message:</b>
+<b>Alex replies to John's message in the group:</b>
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+↩️ <i>Replying to John</i>
 <code>/whispervoice</code>
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
 
-<b>Group sees (auto-deletes in 5s):</b>
+<b>Group sees (5 seconds, then gone):</b>
 📱 Alex check DM
 
-<b>Bot DMs you:</b>
-🎙 Send me a voice note
+<b>Alex's DM from bot:</b>
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+🎙 Send me a voice note — I'll relay it to John.
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
 
-<b>You record &amp; send → John gets in DM:</b>
+<b>Alex records &amp; sends a voice note 🎤</b>
+
+<b>John's DM:</b>
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
 🎙 Voice message from Alex
-[ 🔊 Play ]
+▶  ━━━━●━━━  0:07
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
 
-<b>Bot confirms:</b>
+<b>Alex's DM:</b>
 ✅ Delivered`;
 
 const EXAMPLES_TEXT =
 `💬 <b>Examples</b>
 
-<b>Single:</b>
-<code>@shushbot @sara you free tonight?</code>
-
+<b>— Single whisper —</b>
+<code>@shushbot @sara tonight at 9?</code>
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
 🔒 Whisper
 For: Sara
 [ Open 📖 ]  [ Burn 🔥 ]
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+Sara opens → 💬 tonight at 9?
+Others → 🚫 Not for you
 
-─────────────
-
-<b>Multi:</b>
-<code>@shushbot @anna @mike party at mine</code>
-
+<b>— Multi-recipient —</b>
+<code>@shushbot @anna @mike don't tell the rest</code>
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
 🔒 Whisper
 For: Anna, Mike
 [ Open 📖 ]
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+Anna opens → Read by: Anna  [ Open 📖 ]
+Mike opens → 📖 Whisper read
 
-Anna opens → 💬 party at mine
-Card: Read by: Anna
-
-Mike opens →
-📖 Whisper read
-
-─────────────
-
-<b>Reply whisper:</b>
-↩️ Swipe someone's message →
-<code>@shushbot can't say this out loud</code>
-
+<b>— Reply whisper —</b>
+↩️ <i>Replying to John</i>
+<code>@shushbot I actually agree with you</code>
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
 🔒 Whisper
-For: [replied person]
-[ Open 📖 ]  [ Burn 🔥 ]`;
+For: John
+[ Open 📖 ]  [ Burn 🔥 ]
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+John opens → 💬 I actually agree with you
+John burns → 🔥 Whisper burnt`;
 
 const backKeyboard = () => new InlineKeyboard().text("← Back", CB.BACK);
 
-// ── Registration ───────────────────────────────────────────────────────────
+// ── Registration ────────────────────────────────────────────────────────────
 
 export function registerCommands(bot: Bot): void {
   const sendWelcome = async (ctx: Context) => {
@@ -118,7 +133,6 @@ export function registerCommands(bot: Bot): void {
     });
   };
 
-  // Auto-welcome when user opens bot DM for the first time
   bot.on("my_chat_member", async (ctx: Context) => {
     const update = ctx.myChatMember;
     if (!update) return;
@@ -140,7 +154,6 @@ export function registerCommands(bot: Bot): void {
     await sendWelcome(ctx);
   });
 
-  // Any unrecognised DM text → show welcome
   bot.on("message", async (ctx: Context, next: NextFunction) => {
     if (ctx.chat?.type !== "private") return next();
     const text = (ctx.message as { text?: string } | undefined)?.text ?? "";
@@ -149,7 +162,6 @@ export function registerCommands(bot: Bot): void {
     await sendWelcome(ctx);
   });
 
-  // Tutorial callbacks — all edit in-place, no new messages
   bot.on("callback_query:data", async (ctx: Context, next: NextFunction) => {
     const data = ctx.callbackQuery?.data ?? "";
 
@@ -163,8 +175,8 @@ export function registerCommands(bot: Bot): void {
     }
 
     const screens: Record<string, string> = {
-      [CB.LEARN]: LEARN_TEXT,
-      [CB.VOICE]: VOICE_TEXT,
+      [CB.LEARN]:    LEARN_TEXT,
+      [CB.VOICE]:    VOICE_TEXT,
       [CB.EXAMPLES]: EXAMPLES_TEXT,
     };
 
