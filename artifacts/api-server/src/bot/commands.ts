@@ -88,40 +88,29 @@ const VOICE_TEXT =
 ✅ Delivered`;
 
 const EXAMPLES_TEXT =
-`💬 <b>Examples</b>
+`💬 <b>How to send a whisper</b>
 
-<b>— Single whisper —</b>
-<code>@shushbot @sara tonight at 9?</code>
-┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
-🔒 Whisper
-For: Sara
-[ Open 📖 ]  [ Burn 🔥 ]
-┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
-Sara opens → 💬 tonight at 9?
-Others → 🚫 Not for you
+1. Go to a group chat
+2. Mention <b>@${BOT_USERNAME}</b>
+3. Tag the recipient with <b>@username</b>
+4. Type your message
 
-<b>— Multi-recipient —</b>
-<code>@shushbot @anna @mike don't tell the rest</code>
-┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
-🔒 Whisper
-For: Anna, Mike
-[ Open 📖 ]
-┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
-Anna opens → Read by: Anna  [ Open 📖 ]
-Mike opens → 📖 Whisper read
+Whispers are automatically deleted after 24 hours.
 
-<b>— Reply whisper —</b>
-↩️ <i>Replying to John</i>
-<code>@shushbot I actually agree with you</code>
-┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
-🔒 Whisper
-For: John
-[ Open 📖 ]  [ Burn 🔥 ]
-┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
-John opens → 💬 I actually agree with you
-John burns → 🔥 Whisper burnt`;
+<i>Tap a template below — it pastes straight into your message box ↓</i>`;
 
 const backKeyboard = () => new InlineKeyboard().text("← Back", CB.BACK);
+
+function examplesKeyboard(): InlineKeyboard {
+  return new InlineKeyboard()
+    .switchInlineCurrent("Single 👤", `@${BOT_USERNAME} Hey, only you should see this @username`)
+    .switchInlineCurrent("Multi 👥", `@${BOT_USERNAME} Secret between us @username1 @username2`)
+    .row()
+    .switchInlineCurrent("Reply ↩️", `@${BOT_USERNAME} Only for you`)
+    .switchInlineCurrent("Voice 🎙", "/whispervoice")
+    .row()
+    .text("← Back", CB.BACK);
+}
 
 // ── Registration ────────────────────────────────────────────────────────────
 
@@ -174,17 +163,25 @@ export function registerCommands(bot: Bot): void {
       return;
     }
 
-    const screens: Record<string, string> = {
-      [CB.LEARN]:    LEARN_TEXT,
-      [CB.VOICE]:    VOICE_TEXT,
-      [CB.EXAMPLES]: EXAMPLES_TEXT,
+    const simpleScreens: Record<string, string> = {
+      [CB.LEARN]: LEARN_TEXT,
+      [CB.VOICE]: VOICE_TEXT,
     };
 
-    if (screens[data]) {
+    if (simpleScreens[data]) {
       await ctx.answerCallbackQuery();
-      await ctx.editMessageText(screens[data]!, {
+      await ctx.editMessageText(simpleScreens[data]!, {
         parse_mode: "HTML",
         reply_markup: backKeyboard(),
+      });
+      return;
+    }
+
+    if (data === CB.EXAMPLES) {
+      await ctx.answerCallbackQuery();
+      await ctx.editMessageText(EXAMPLES_TEXT, {
+        parse_mode: "HTML",
+        reply_markup: examplesKeyboard(),
       });
       return;
     }
