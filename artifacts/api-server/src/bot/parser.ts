@@ -5,6 +5,7 @@ export interface ParsedWhisper {
   recipientUsernames: string[];
   recipientNames: string[];
   message: string;
+  anyoneCanOpen: boolean;
 }
 
 function displayName(first?: string, last?: string, username?: string): string {
@@ -15,18 +16,17 @@ function displayName(first?: string, last?: string, username?: string): string {
 function extractRecipientsFromEntities(
   text: string,
   entities: MessageEntity[],
-  botEntityIdx: number,
-  afterBot: number,
+  startIdx: number,
+  afterOffset: number,
 ): { recipientIds: number[]; recipientUsernames: string[]; recipientNames: string[]; lastOffset: number } {
   const recipientIds: number[] = [];
   const recipientUsernames: string[] = [];
   const recipientNames: string[] = [];
-  let lastOffset = afterBot;
+  let lastOffset = afterOffset;
 
-  for (let i = botEntityIdx + 1; i < entities.length; i++) {
+  for (let i = startIdx; i < entities.length; i++) {
     const e = entities[i]!;
-    if (e.offset < afterBot) continue;
-
+    if (e.offset < afterOffset) continue;
     const gap = text.slice(lastOffset, e.offset).trim();
     if (gap) break;
 
@@ -48,6 +48,53 @@ function extractRecipientsFromEntities(
   }
 
   return { recipientIds, recipientUsernames, recipientNames, lastOffset };
+}
+
+// Parse explicit @mentions from a /shush command (entities-based, no bot entity needed)
+export function parseShushCommand(
+  text: string,
+  entities: MessageEntity[],
+  replyFrom: { id: number; first_name: string; last_name?: string; username?: string } | undefined,
+): ParsedWhisper {
+  const cmdEntity = entities.find((e) => e.type === "bot_command" && e.offset === 0);
+  const afterCmd = cmdEntity ? cmdEntity.offset + cmdEntity.length : 0;
+
+  // Only look at entities AFTER the command
+  const afterCmdEntities = entities.filter((e) => e.offset >= afterCmd);
+  const { recipientIds, recipientUsernames, recipientNames, lastOffset } =
+    extractRecipientsFromEntities(text, afterCmdEntities, 0, afterCmd);
+
+  // Explicit mentions always win over reply
+  if (recipientIds.length > 0) {
+    return {
+      recipientIds,
+      recipientUsernames,
+      recipientNames,
+      message: text.slice(lastOffset).trim(),
+      anyoneCanOpen: false,
+    };
+  }
+
+  // No explicit mentions — fall back to reply target
+  if (replyFrom) {
+    const name = displayName(replyFrom.first_name, replyFrom.last_name, replyFrom.username);
+    return {
+      recipientIds: [replyFrom.id],
+      recipientUsernames: replyFrom.username ? [replyFrom.username.toLowerCase()] : [""],
+      recipientNames: [name],
+      message: text.slice(afterCmd).trim(),
+      anyoneCanOpen: false,
+    };
+  }
+
+  // No recipients, no reply → anyone-can-open
+  return {
+    recipientIds: [],
+    recipientUsernames: [],
+    recipientNames: [],
+    message: text.slice(afterCmd).trim(),
+    anyoneCanOpen: true,
+  };
 }
 
 export function parseWhisperText(
@@ -93,24 +140,40 @@ function parseFromTextAndEntities(
   const botEntity = entities[botEntityIdx]!;
   const afterBot = botEntity.offset + botEntity.length;
 
-  if (replyTo?.from) {
-    const from = replyTo.from;
-    const whisperText = text.slice(afterBot).trim();
-    // for voice whispers there may be no additional text — that's fine
+  // Explicit mentions always take priority over reply
+  const { recipientIds, recipientUsernames, recipientNames, lastOffset } =
+    extractRecipientsFromEntities(text, entities, botEntityIdx + 1, afterBot);
+
+  if (recipientIds.length > 0) {
     return {
-      recipientIds: [from.id],
-      recipientUsernames: from.username ? [from.username.toLowerCase()] : [],
-      recipientNames: [displayName(from.first_name, from.last_name, from.username)],
-      message: whisperText,
+      recipientIds,
+      recipientUsernames,
+      recipientNames,
+      message: text.slice(lastOffset).trim(),
+      anyoneCanOpen: false,
     };
   }
 
-  const { recipientIds, recipientUsernames, recipientNames, lastOffset } =
-    extractRecipientsFromEntities(text, entities, botEntityIdx, afterBot);
+  // Fall back to reply
+  if (replyTo?.from) {
+    const from = replyTo.from;
+    return {
+      recipientIds: [from.id],
+      recipientUsernames: from.username ? [from.username.toLowerCase()] : [""],
+      recipientNames: [displayName(from.first_name, from.last_name, from.username)],
+      message: text.slice(afterBot).trim(),
+      anyoneCanOpen: false,
+    };
+  }
 
-  if (recipientIds.length === 0) return null;
-
-  const whisperText = text.slice(lastOffset).trim();
-
-  return { recipientIds, recipientUsernames, recipientNames, message: whisperText };
+  // No recipients — anyone can open if there's a message
+  const whisperText = text.slice(afterBot).trim();
+  if (!whisperText) return null;
+  return {
+    recipientIds: [],
+    recipientUsernames: [],
+    recipientNames: [],
+    message: whisperText,
+    anyoneCanOpen: true,
+  };
 }

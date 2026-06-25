@@ -3,10 +3,11 @@ import { InlineKeyboard } from "grammy";
 import { getStats } from "./whisper-store";
 
 const CB = {
-  LEARN:    "t:learn",
-  VOICE:    "t:voice",
-  EXAMPLES: "t:examples",
-  BACK:     "t:back",
+  LEARN:     "t:learn",
+  VOICE:     "t:voice",
+  EXAMPLES:  "t:examples",
+  VOICE_TIP: "t:voice_tip",
+  BACK:      "t:back",
 } as const;
 
 const BOT_USERNAME = "shoooooshbot";
@@ -84,16 +85,19 @@ const VOICE_TEXT =
 ▶  ━━━━●━━━  0:07
 ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
 
+<b>Group gets notified:</b>
+🎙 John, you have a voice whisper from Alex — check your DM.
+
 <b>Alex's DM:</b>
 ✅ Delivered`;
 
+// Examples text — note: switchInlineCurrent auto-prepends "@botname " to the query string,
+// so the query must NOT include @botname at the start.
 const EXAMPLES_TEXT =
 `💬 <b>How to send a whisper</b>
 
-1. Go to a group chat
-2. Mention <b>@${BOT_USERNAME}</b>
-3. Tag the recipient with <b>@username</b>
-4. Type your message
+Mention <b>@${BOT_USERNAME}</b> in a group, tag your recipient(s), then write your message.
+Or use <code>/shush @recipient your message</code> as a shortcut.
 
 Whispers are automatically deleted after 24 hours.
 
@@ -102,12 +106,14 @@ Whispers are automatically deleted after 24 hours.
 const backKeyboard = () => new InlineKeyboard().text("← Back", CB.BACK);
 
 function examplesKeyboard(): InlineKeyboard {
+  // switchInlineCurrent query is prefixed with "@shoooooshbot " automatically by Telegram
+  // So the query should start directly with recipients, e.g. "@username message"
   return new InlineKeyboard()
-    .switchInlineCurrent("Single 👤", `@${BOT_USERNAME} Hey, only you should see this @username`)
-    .switchInlineCurrent("Multi 👥", `@${BOT_USERNAME} Secret between us @username1 @username2`)
+    .switchInlineCurrent("Single 👤", "@username Only you can see this")
+    .switchInlineCurrent("Multi 👥", "@username1 @username2 Secret between us")
     .row()
-    .switchInlineCurrent("Reply ↩️", `@${BOT_USERNAME} Only for you`)
-    .switchInlineCurrent("Voice 🎙", "/whispervoice")
+    .switchInlineCurrent("All 🌐", "Come take a look")
+    .text("Voice 🎙", CB.VOICE_TIP)
     .row()
     .text("← Back", CB.BACK);
 }
@@ -143,6 +149,7 @@ export function registerCommands(bot: Bot): void {
     await sendWelcome(ctx);
   });
 
+  // Any unrecognised DM text → show welcome
   bot.on("message", async (ctx: Context, next: NextFunction) => {
     if (ctx.chat?.type !== "private") return next();
     const text = (ctx.message as { text?: string } | undefined)?.text ?? "";
@@ -151,6 +158,7 @@ export function registerCommands(bot: Bot): void {
     await sendWelcome(ctx);
   });
 
+  // Tutorial callbacks
   bot.on("callback_query:data", async (ctx: Context, next: NextFunction) => {
     const data = ctx.callbackQuery?.data ?? "";
 
@@ -159,6 +167,14 @@ export function registerCommands(bot: Bot): void {
       await ctx.editMessageText(welcomeText(), {
         parse_mode: "HTML",
         reply_markup: welcomeKeyboard(),
+      });
+      return;
+    }
+
+    if (data === CB.VOICE_TIP) {
+      await ctx.answerCallbackQuery({
+        text: "↩️ In a group, swipe-reply to someone's message → send /whispervoice → record a voice note and send it in the bot DM.",
+        show_alert: true,
       });
       return;
     }
@@ -191,10 +207,21 @@ export function registerCommands(bot: Bot): void {
 }
 
 export async function registerBotCommands(bot: Bot): Promise<void> {
-  await bot.api.setMyCommands([
-    { command: "start",        description: "Open menu" },
-    { command: "help",         description: "Open menu" },
-    { command: "shush",        description: "Quick whisper (reply or @mention)" },
-    { command: "whispervoice", description: "Anonymous voice note (reply in a group)" },
-  ]);
+  // Private chats: start and help only
+  await bot.api.setMyCommands(
+    [
+      { command: "start", description: "Open menu" },
+      { command: "help",  description: "Open menu" },
+    ],
+    { scope: { type: "all_private_chats" } },
+  );
+
+  // Group chats: whisper commands only
+  await bot.api.setMyCommands(
+    [
+      { command: "shush",        description: "Send a whisper (@mention or reply)" },
+      { command: "whispervoice", description: "Voice whisper — reply to someone first" },
+    ],
+    { scope: { type: "all_group_chats" } },
+  );
 }

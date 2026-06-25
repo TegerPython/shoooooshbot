@@ -2,6 +2,11 @@ import { randomUUID } from "node:crypto";
 
 export type WhisperType = "text" | "voice";
 
+export interface Opener {
+  id: number;
+  name: string;
+}
+
 export interface Whisper {
   id: string;
   type: WhisperType;
@@ -10,6 +15,8 @@ export interface Whisper {
   recipientIds: number[];
   recipientUsernames: string[];
   recipientNames: string[];
+  anyoneCanOpen: boolean;
+  openers: Opener[];
   message: string;
   voiceFileId: string;
   groupId: number;
@@ -40,7 +47,7 @@ export function getStats(): { groups: number; today: number } {
 
 // ── CRUD ───────────────────────────────────────────────────────────────────
 export function saveWhisper(
-  data: Omit<Whisper, "id" | "createdAt" | "openedKeys" | "burned" | "groupMessageId">,
+  data: Omit<Whisper, "id" | "createdAt" | "openedKeys" | "burned" | "groupMessageId" | "openers">,
 ): string {
   const id = randomUUID();
   store.set(id, {
@@ -48,6 +55,7 @@ export function saveWhisper(
     id,
     createdAt: Date.now(),
     openedKeys: new Set(),
+    openers: [],
     burned: false,
     groupMessageId: null,
   });
@@ -64,7 +72,24 @@ export function setGroupMessageId(id: string, messageId: number): void {
   if (w) w.groupMessageId = messageId;
 }
 
+// ── Recipient access checks ────────────────────────────────────────────────
+
+export function isRecipient(
+  whisper: Whisper,
+  clickerId: number,
+  clickerUsername: string,
+): { yes: boolean; byId: boolean } {
+  if (whisper.anyoneCanOpen) return { yes: true, byId: clickerId > 0 };
+  const byId = whisper.recipientIds.includes(clickerId);
+  const byUname =
+    !byId &&
+    clickerUsername !== "" &&
+    whisper.recipientUsernames.includes(clickerUsername);
+  return { yes: byId || byUname, byId };
+}
+
 export function isOpenedBy(whisper: Whisper, clickerId: number, clickerUsername: string): boolean {
+  if (whisper.anyoneCanOpen) return whisper.openers.some((o) => o.id === clickerId);
   return (
     whisper.openedKeys.has(`id:${clickerId}`) ||
     (clickerUsername !== "" && whisper.openedKeys.has(`u:${clickerUsername}`))
@@ -75,27 +100,34 @@ export function markOpenedBy(
   whisper: Whisper,
   clickerId: number,
   clickerUsername: string,
-  verifiedById: boolean,
+  clickerName: string,
+  byId: boolean,
 ): void {
-  const key = verifiedById ? `id:${clickerId}` : `u:${clickerUsername}`;
-  whisper.openedKeys.add(key);
+  // Always track who opened for display purposes
+  if (!whisper.openers.some((o) => o.id === clickerId)) {
+    whisper.openers.push({ id: clickerId, name: clickerName });
+  }
+  // For named-recipient whispers, also maintain openedKeys for allOpened() check
+  if (!whisper.anyoneCanOpen) {
+    const key = byId ? `id:${clickerId}` : `u:${clickerUsername}`;
+    whisper.openedKeys.add(key);
+  }
 }
 
 export function allOpened(whisper: Whisper): boolean {
+  if (whisper.anyoneCanOpen) return false; // anyone-whispers never "close"
   return whisper.openedKeys.size >= whisper.recipientIds.length;
 }
 
 export function getOpenedNames(whisper: Whisper): string[] {
+  if (whisper.anyoneCanOpen) return whisper.openers.map((o) => o.name);
   const names: string[] = [];
   for (let i = 0; i < whisper.recipientIds.length; i++) {
     const rid = whisper.recipientIds[i]!;
     const runame = whisper.recipientUsernames[i] ?? "";
     const rname = whisper.recipientNames[i] ?? "";
-    if (rid !== -1 && whisper.openedKeys.has(`id:${rid}`)) {
-      names.push(rname);
-    } else if (runame && whisper.openedKeys.has(`u:${runame}`)) {
-      names.push(rname);
-    }
+    if (rid !== -1 && whisper.openedKeys.has(`id:${rid}`)) names.push(rname);
+    else if (runame && whisper.openedKeys.has(`u:${runame}`)) names.push(rname);
   }
   return names;
 }
