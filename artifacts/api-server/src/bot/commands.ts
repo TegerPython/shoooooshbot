@@ -3,11 +3,10 @@ import { InlineKeyboard } from "grammy";
 import { getStats } from "./whisper-store";
 
 const CB = {
-  LEARN:     "t:learn",
-  VOICE:     "t:voice",
-  EXAMPLES:  "t:examples",
-  VOICE_TIP: "t:voice_tip",
-  BACK:      "t:back",
+  LEARN:    "t:learn",
+  VOICE:    "t:voice",
+  EXAMPLES: "t:examples",
+  BACK:     "t:back",
 } as const;
 
 const BOT_USERNAME = "shoooooshbot";
@@ -91,7 +90,8 @@ const VOICE_TEXT =
 <b>Alex's DM:</b>
 ✅ Delivered`;
 
-// switchInlineCurrent auto-prepends "@shoooooshbot " to the query — do NOT include it in the string
+// switchInlineCurrent auto-prepends "@shoooooshbot " to the query.
+// Voice template shows the command format; user edits @username and sends.
 const EXAMPLES_TEXT =
 `💬 <b>How to send a whisper</b>
 
@@ -102,15 +102,6 @@ Whispers are automatically deleted after 24 hours.
 
 <i>Tap a template below — it pastes straight into your message box ↓</i>`;
 
-const VOICE_TIP_TEXT =
-`🎙 <b>Voice Whisper</b>
-
-Reply to someone's message in a group, then send:
-
-<code>/whispervoice</code>
-
-The bot will DM you asking for a voice note. Record it and send — the bot relays it privately to that person. No one else hears it.`;
-
 const backKeyboard = () => new InlineKeyboard().text("← Back", CB.BACK);
 
 function examplesKeyboard(): InlineKeyboard {
@@ -119,7 +110,7 @@ function examplesKeyboard(): InlineKeyboard {
     .switchInlineCurrent("Multi 👥", "@username1 @username2 Secret between us")
     .row()
     .switchInlineCurrent("All 🌐", "Come take a look")
-    .text("Voice 🎙", CB.VOICE_TIP)
+    .switchInlineCurrent("Voice 🎙", "/whispervoice @username")
     .row()
     .text("← Back", CB.BACK);
 }
@@ -134,17 +125,7 @@ export function registerCommands(bot: Bot): void {
     });
   };
 
-  bot.on("my_chat_member", async (ctx: Context) => {
-    const update = ctx.myChatMember;
-    if (!update) return;
-    const isPrivate = ctx.chat?.type === "private";
-    const wasNone =
-      update.old_chat_member.status === "kicked" ||
-      update.old_chat_member.status === "left";
-    const isNowMember = update.new_chat_member.status === "member";
-    if (isPrivate && wasNone && isNowMember) await sendWelcome(ctx);
-  });
-
+  // /start and /help — private chat only
   bot.command("start", async (ctx: Context) => {
     if (ctx.chat?.type !== "private") return;
     await sendWelcome(ctx);
@@ -177,19 +158,9 @@ export function registerCommands(bot: Bot): void {
       return;
     }
 
-    // Voice tip — edit in-place (not a popup)
-    if (data === CB.VOICE_TIP) {
-      await ctx.answerCallbackQuery();
-      await ctx.editMessageText(VOICE_TIP_TEXT, {
-        parse_mode: "HTML",
-        reply_markup: backKeyboard(),
-      });
-      return;
-    }
-
     const simpleScreens: Record<string, string> = {
-      [CB.LEARN]:    LEARN_TEXT,
-      [CB.VOICE]:    VOICE_TEXT,
+      [CB.LEARN]: LEARN_TEXT,
+      [CB.VOICE]: VOICE_TEXT,
     };
 
     if (simpleScreens[data]) {
@@ -226,7 +197,7 @@ export async function registerBotCommands(bot: Bot): Promise<void> {
   await bot.api.setMyCommands(
     [
       { command: "shush",        description: "Send a whisper (@mention or reply)" },
-      { command: "whispervoice", description: "Voice whisper — reply to someone first" },
+      { command: "whispervoice", description: "Voice whisper — reply or @mention" },
     ],
     { scope: { type: "all_group_chats" } },
   );

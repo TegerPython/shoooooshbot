@@ -27,21 +27,16 @@ function esc(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-/** Returns an HTML-linked name using Telegram user ID when available, @username link as fallback. */
 function linkName(name: string, id: number, username?: string): string {
   if (id > 0) return `<a href="tg://user?id=${id}">${esc(name)}</a>`;
   if (username) return `<a href="https://t.me/${username}">${esc(name)}</a>`;
   return esc(name);
 }
 
-/** Linked comma-separated list of everyone who has opened this whisper. */
 function linkedOpeners(whisper: Whisper): string {
-  return whisper.openers
-    .map((o) => linkName(o.name, o.id, o.username))
-    .join(", ");
+  return whisper.openers.map((o) => linkName(o.name, o.id, o.username)).join(", ");
 }
 
-/** Linked "For:" label — linked recipient names, or "everyone". */
 function forLabel(whisper: Whisper): string {
   if (whisper.anyoneCanOpen) return "everyone";
   return whisper.recipientIds
@@ -53,6 +48,10 @@ function forLabel(whisper: Whisper): string {
     .join(", ");
 }
 
+function fullName(from: { first_name: string; last_name?: string }): string {
+  return from.last_name ? `${from.first_name} ${from.last_name}` : from.first_name;
+}
+
 // ── Card builders ─────────────────────────────────────────────────────────────
 
 function whisperKeyboard(id: string, hideBurn: boolean): InlineKeyboard {
@@ -62,11 +61,13 @@ function whisperKeyboard(id: string, hideBurn: boolean): InlineKeyboard {
 }
 
 function cardUnread(whisper: Whisper): string {
-  return `🔒 Whisper\n<b>For:</b> ${forLabel(whisper)}`;
+  const prefix = whisper.type === "voice" ? "🔒 Voice Whisper" : "🔒 Whisper";
+  return `${prefix}\n<b>For:</b> ${forLabel(whisper)}`;
 }
 
 function cardPartialRead(whisper: Whisper): string {
-  return `🔒 Whisper\n<b>For:</b> ${forLabel(whisper)}\n<i>Read by: ${linkedOpeners(whisper)}</i>`;
+  const prefix = whisper.type === "voice" ? "🔒 Voice Whisper" : "🔒 Whisper";
+  return `${prefix}\n<b>For:</b> ${forLabel(whisper)}\n<i>Read by: ${linkedOpeners(whisper)}</i>`;
 }
 
 // ── Edit group card ───────────────────────────────────────────────────────────
@@ -83,13 +84,7 @@ async function editCard(
       parse_mode: "HTML",
       ...(keyboard ? { reply_markup: keyboard } : {}),
     });
-  } catch { /* already in final state or deleted */ }
-}
-
-// ── Misc ──────────────────────────────────────────────────────────────────────
-
-function fullName(from: { first_name: string; last_name?: string }): string {
-  return from.last_name ? `${from.first_name} ${from.last_name}` : from.first_name;
+  } catch { /* already in final state */ }
 }
 
 // ── Bot factory ───────────────────────────────────────────────────────────────
@@ -109,15 +104,16 @@ export function createBot(token: string): Bot {
     const from = ctx.from;
     if (!from) return;
 
-    const parsed = parseShushCommand(
-      msg.text,
-      msg.entities ?? [],
-      msg.reply_to_message?.from as Parameters<typeof parseShushCommand>[2],
-    );
+    const replyFrom = msg.reply_to_message?.from as Parameters<typeof parseShushCommand>[2];
+    const parsed = parseShushCommand(msg.text, msg.entities ?? [], replyFrom);
 
     if (!parsed.message) {
+      // Differentiate: we know who the target is but no message was typed
+      const hasTarget = parsed.recipientIds.length > 0 || replyFrom;
       await ctx.reply(
-        "Usage: reply to a message → /shush your message\nor: /shush @username your message",
+        hasTarget
+          ? "✍️ You forgot to add a message after /shush."
+          : "Usage: reply to a message → /shush your message\nor: /shush @username your message",
         { reply_to_message_id: msg.message_id },
       );
       return;
@@ -127,12 +123,11 @@ export function createBot(token: string): Bot {
 
     const multi = parsed.recipientIds.length > 1;
     const hideBurn = multi && !parsed.anyoneCanOpen;
-    const senderName = fullName(from);
 
     const id = saveWhisper({
       type: "text",
       senderId: from.id,
-      senderName,
+      senderName: fullName(from),
       recipientIds: parsed.recipientIds,
       recipientUsernames: parsed.recipientUsernames,
       recipientNames: parsed.recipientNames,
@@ -156,23 +151,55 @@ export function createBot(token: string): Bot {
     if (ctx.chat?.type === "private") return next();
 
     const msg = ctx.message;
-    const target = msg?.reply_to_message?.from;
-
-    if (!target || target.is_bot) {
-      await ctx.reply("↩️ Reply to a message first");
-      return;
-    }
-
     const from = ctx.from;
     if (!from) return;
 
+    const textMsg = msg as Message.TextMessage | undefined;
+    const text = textMsg?.text ?? "";
+    const entities = textMsg?.entities ?? [];
+
+    // Find the /whispervoice command entity
+    const cmdEntity = entities.find((e) => e.type === "bot_command" && e.offset === 0);
+    const afterCmd = cmdEntity ? cmdEntity.offset + cmdEntity.length : text.indexOf(" ");
+
+    // Look for the first @mention after the command
+    let targetId = -1;
+    let targetUsername = "";
+    let targetName = "";
+    let lastOffset = afterCmd;
+
+    for (const e of entities) {
+      if (e.offset < afterCmd) continue;
+      if (text.slice(lastOffset, e.offset).trim()) break; // non-whitespace gap
+
+      if (e.type === "mention") {
+        targetUsername = text.slice(e.offset + 1, e.offset + e.length).toLowerCase();
+        targetName = `@${targetUsername}`;
+        break;
+      } else if (e.type === "text_mention" && e.user) {
+        targetId = e.user.id;
+        targetUsername = e.user.username?.toLowerCase() ?? "";
+        targetName = fullName(e.user);
+        break;
+      }
+    }
+
+    // If no mention, fall back to reply
+    if (targetId === -1 && !targetUsername) {
+      const target = msg?.reply_to_message?.from;
+      if (!target || target.is_bot) {
+        await ctx.reply("↩️ Reply to a message first");
+        return;
+      }
+      targetId = target.id;
+      targetName = fullName(target);
+      targetUsername = target.username?.toLowerCase() ?? "";
+    }
+
     try { await ctx.deleteMessage(); } catch { /* no perms */ }
 
-    const targetName = fullName(target);
-    const targetUsername = target.username ?? "";
     const groupId = ctx.chat!.id;
-
-    setPending(from.id, { targetId: target.id, targetName, groupId });
+    setPending(from.id, { targetId, targetUsername, targetName, groupId });
 
     let dmSent = false;
     try {
@@ -204,6 +231,8 @@ export function createBot(token: string): Bot {
 
     const parsed = parseWhisperText(msg, ctx.me.username);
     if (!parsed || !parsed.message) return next();
+    // Ignore if message looks like a command (e.g. template pasted from Examples Voice button)
+    if (parsed.message.startsWith("/")) return next();
     if (!parsed.anyoneCanOpen && parsed.recipientIds.length === 0) return next();
 
     const from = msg.from;
@@ -257,24 +286,48 @@ export function createBot(token: string): Bot {
     const senderName = fullName(from);
     const senderUsername = from.username ?? "";
 
-    try {
-      await ctx.api.sendVoice(
-        pending.targetId,
-        fileId,
-        { caption: `🎙 <b>Voice message from ${esc(senderName)}</b>`, parse_mode: "HTML" },
-      );
-      await ctx.reply("✅ Delivered.");
-
-      // Notify group that target received a voice whisper
+    if (pending.targetId > 0) {
+      // ── Direct relay (reply flow): target ID known, DM immediately ──────────
       try {
-        await ctx.api.sendMessage(
-          pending.groupId,
-          `🎙 ${linkName(pending.targetName, pending.targetId)}, you have a voice whisper from ${linkName(senderName, from.id, senderUsername)} — check your DM with the bot.`,
-          { parse_mode: "HTML" },
+        await ctx.api.sendVoice(
+          pending.targetId,
+          fileId,
+          { caption: `🎙 <b>Voice message from ${esc(senderName)}</b>`, parse_mode: "HTML" },
         );
-      } catch { /* best-effort */ }
-    } catch {
-      await ctx.reply("⚠️ Can't reach them.\nThey need to start the bot in DM first.");
+        await ctx.reply("✅ Delivered.");
+        try {
+          await ctx.api.sendMessage(
+            pending.groupId,
+            `🎙 ${linkName(pending.targetName, pending.targetId, pending.targetUsername)}, you have a voice whisper from ${linkName(senderName, from.id, senderUsername)} — check your DM with the bot.`,
+            { parse_mode: "HTML" },
+          );
+        } catch { /* best-effort */ }
+      } catch {
+        await ctx.reply("⚠️ Can't reach them.\nThey need to start the bot in DM first.");
+      }
+    } else {
+      // ── Group card flow (@mention, no ID): create a card the recipient taps ─
+      const id = saveWhisper({
+        type: "voice",
+        senderId: from.id,
+        senderName,
+        recipientIds: [-1],
+        recipientUsernames: [pending.targetUsername],
+        recipientNames: [pending.targetName],
+        anyoneCanOpen: false,
+        message: "",
+        voiceFileId: fileId,
+        groupId: pending.groupId,
+      });
+
+      const whisper = getWhisper(id)!;
+      const sent = await ctx.api.sendMessage(
+        pending.groupId,
+        cardUnread(whisper),
+        { parse_mode: "HTML", reply_markup: whisperKeyboard(id, false) },
+      );
+      setGroupMessageId(id, sent.message_id);
+      await ctx.reply("✅ Whisper posted — they'll get the voice note when they tap Open.");
     }
   });
 
@@ -303,7 +356,6 @@ export function createBot(token: string): Bot {
     const clickerName = fullName(clicker);
 
     const { yes: canAccess, byId } = isRecipient(whisper, clickerId, clickerUsername);
-
     if (!canAccess) {
       await ctx.answerCallbackQuery({ text: "🚫 Not for you.", show_alert: true });
       return;
@@ -330,6 +382,35 @@ export function createBot(token: string): Bot {
       return;
     }
 
+    // ── Voice whisper: deliver file to DM ─────────────────────────────────────
+    if (whisper.type === "voice" && whisper.voiceFileId) {
+      try {
+        await ctx.api.sendVoice(
+          clickerId,
+          whisper.voiceFileId,
+          { caption: `🎙 <b>Voice message from ${esc(whisper.senderName)}</b>`, parse_mode: "HTML" },
+        );
+      } catch {
+        await ctx.answerCallbackQuery({
+          text: "⚠️ Couldn't reach your DM — start the bot in DM first.",
+          show_alert: true,
+        });
+        return; // Don't mark as opened if delivery failed
+      }
+      await ctx.answerCallbackQuery({ text: "🎙 Check your DM!", show_alert: true });
+      markOpenedBy(whisper, clickerId, clickerUsername, clickerName, byId);
+      if (whisper.groupMessageId) {
+        await editCard(
+          ctx,
+          whisper.groupId,
+          whisper.groupMessageId,
+          `${linkName(clickerName, clickerId, clickerUsername)} listened to this whisper 🎙`,
+        );
+      }
+      return;
+    }
+
+    // ── Text whisper ──────────────────────────────────────────────────────────
     markOpenedBy(whisper, clickerId, clickerUsername, clickerName, byId);
 
     const message = whisper.message;
@@ -340,14 +421,12 @@ export function createBot(token: string): Bot {
       try { await ctx.api.sendMessage(clickerId, message); } catch { /* DM not open */ }
     }
 
-    // ── Update group card ─────────────────────────────────────────────────────
     if (!whisper.groupMessageId) return;
 
     const multi = whisper.recipientIds.length > 1;
     const hideBurn = multi && !whisper.anyoneCanOpen;
 
     if (whisper.anyoneCanOpen) {
-      // Anyone-whisper: stays open, accumulates readers
       await editCard(
         ctx,
         whisper.groupId,
@@ -356,13 +435,11 @@ export function createBot(token: string): Bot {
         whisperKeyboard(id, false),
       );
     } else if (allOpened(whisper)) {
-      // All named recipients have read it
       const finalText = multi
         ? `📖 Whisper read\n<i>Read by: ${linkedOpeners(whisper)}</i>`
         : `${linkName(clickerName, clickerId, clickerUsername)} read this whisper 📖`;
       await editCard(ctx, whisper.groupId, whisper.groupMessageId, finalText);
     } else {
-      // Partially read (multi only)
       await editCard(
         ctx,
         whisper.groupId,

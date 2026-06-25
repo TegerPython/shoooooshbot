@@ -1,5 +1,6 @@
 export interface PendingVoice {
-  targetId: number;
+  targetId: number;        // -1 if only username known (@mention flow)
+  targetUsername: string;  // populated for @mention flow
   targetName: string;
   groupId: number;
   expiresAt: number;
