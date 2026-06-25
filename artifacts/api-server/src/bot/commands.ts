@@ -91,8 +91,7 @@ const VOICE_TEXT =
 <b>Alex's DM:</b>
 ✅ Delivered`;
 
-// Examples text — note: switchInlineCurrent auto-prepends "@botname " to the query string,
-// so the query must NOT include @botname at the start.
+// switchInlineCurrent auto-prepends "@shoooooshbot " to the query — do NOT include it in the string
 const EXAMPLES_TEXT =
 `💬 <b>How to send a whisper</b>
 
@@ -103,11 +102,18 @@ Whispers are automatically deleted after 24 hours.
 
 <i>Tap a template below — it pastes straight into your message box ↓</i>`;
 
+const VOICE_TIP_TEXT =
+`🎙 <b>Voice Whisper</b>
+
+Reply to someone's message in a group, then send:
+
+<code>/whispervoice</code>
+
+The bot will DM you asking for a voice note. Record it and send — the bot relays it privately to that person. No one else hears it.`;
+
 const backKeyboard = () => new InlineKeyboard().text("← Back", CB.BACK);
 
 function examplesKeyboard(): InlineKeyboard {
-  // switchInlineCurrent query is prefixed with "@shoooooshbot " automatically by Telegram
-  // So the query should start directly with recipients, e.g. "@username message"
   return new InlineKeyboard()
     .switchInlineCurrent("Single 👤", "@username Only you can see this")
     .switchInlineCurrent("Multi 👥", "@username1 @username2 Secret between us")
@@ -171,17 +177,19 @@ export function registerCommands(bot: Bot): void {
       return;
     }
 
+    // Voice tip — edit in-place (not a popup)
     if (data === CB.VOICE_TIP) {
-      await ctx.answerCallbackQuery({
-        text: "↩️ In a group, swipe-reply to someone's message → send /whispervoice → record a voice note and send it in the bot DM.",
-        show_alert: true,
+      await ctx.answerCallbackQuery();
+      await ctx.editMessageText(VOICE_TIP_TEXT, {
+        parse_mode: "HTML",
+        reply_markup: backKeyboard(),
       });
       return;
     }
 
     const simpleScreens: Record<string, string> = {
-      [CB.LEARN]: LEARN_TEXT,
-      [CB.VOICE]: VOICE_TEXT,
+      [CB.LEARN]:    LEARN_TEXT,
+      [CB.VOICE]:    VOICE_TEXT,
     };
 
     if (simpleScreens[data]) {
@@ -207,7 +215,6 @@ export function registerCommands(bot: Bot): void {
 }
 
 export async function registerBotCommands(bot: Bot): Promise<void> {
-  // Private chats: start and help only
   await bot.api.setMyCommands(
     [
       { command: "start", description: "Open menu" },
@@ -216,7 +223,6 @@ export async function registerBotCommands(bot: Bot): Promise<void> {
     { scope: { type: "all_private_chats" } },
   );
 
-  // Group chats: whisper commands only
   await bot.api.setMyCommands(
     [
       { command: "shush",        description: "Send a whisper (@mention or reply)" },

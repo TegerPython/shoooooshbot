@@ -5,6 +5,7 @@ export type WhisperType = "text" | "voice";
 export interface Opener {
   id: number;
   name: string;
+  username?: string;
 }
 
 export interface Whisper {
@@ -105,7 +106,7 @@ export function markOpenedBy(
 ): void {
   // Always track who opened for display purposes
   if (!whisper.openers.some((o) => o.id === clickerId)) {
-    whisper.openers.push({ id: clickerId, name: clickerName });
+    whisper.openers.push({ id: clickerId, name: clickerName, username: clickerUsername || undefined });
   }
   // For named-recipient whispers, also maintain openedKeys for allOpened() check
   if (!whisper.anyoneCanOpen) {

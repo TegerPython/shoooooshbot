@@ -21,35 +21,52 @@ import type { Message, MessageEntity } from "grammy/types";
 const OPEN_PREFIX = "open:";
 const BURN_PREFIX = "burn:";
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
+// ── Text helpers ──────────────────────────────────────────────────────────────
 
 function esc(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-function linkName(name: string, id: number): string {
+/** Returns an HTML-linked name using Telegram user ID when available, @username link as fallback. */
+function linkName(name: string, id: number, username?: string): string {
   if (id > 0) return `<a href="tg://user?id=${id}">${esc(name)}</a>`;
+  if (username) return `<a href="https://t.me/${username}">${esc(name)}</a>`;
   return esc(name);
 }
 
+/** Linked comma-separated list of everyone who has opened this whisper. */
 function linkedOpeners(whisper: Whisper): string {
-  return whisper.openers.map((o) => linkName(o.name, o.id)).join(", ");
+  return whisper.openers
+    .map((o) => linkName(o.name, o.id, o.username))
+    .join(", ");
+}
+
+/** Linked "For:" label — linked recipient names, or "everyone". */
+function forLabel(whisper: Whisper): string {
+  if (whisper.anyoneCanOpen) return "everyone";
+  return whisper.recipientIds
+    .map((id, i) => linkName(
+      whisper.recipientNames[i] ?? "",
+      id,
+      whisper.recipientUsernames[i] ?? "",
+    ))
+    .join(", ");
 }
 
 // ── Card builders ─────────────────────────────────────────────────────────────
 
-function whisperKeyboard(id: string, hideburn: boolean): InlineKeyboard {
+function whisperKeyboard(id: string, hideBurn: boolean): InlineKeyboard {
   const kb = new InlineKeyboard().text("Open 📖", `${OPEN_PREFIX}${id}`);
-  if (!hideburn) kb.text("Burn 🔥", `${BURN_PREFIX}${id}`);
+  if (!hideBurn) kb.text("Burn 🔥", `${BURN_PREFIX}${id}`);
   return kb;
 }
 
-function cardUnread(label: string): string {
-  return `🔒 Whisper\n<b>For:</b> ${label}`;
+function cardUnread(whisper: Whisper): string {
+  return `🔒 Whisper\n<b>For:</b> ${forLabel(whisper)}`;
 }
 
-function cardPartialRead(label: string, whisper: Whisper): string {
-  return `🔒 Whisper\n<b>For:</b> ${label}\n<i>Read by: ${linkedOpeners(whisper)}</i>`;
+function cardPartialRead(whisper: Whisper): string {
+  return `🔒 Whisper\n<b>For:</b> ${forLabel(whisper)}\n<i>Read by: ${linkedOpeners(whisper)}</i>`;
 }
 
 // ── Edit group card ───────────────────────────────────────────────────────────
@@ -69,9 +86,9 @@ async function editCard(
   } catch { /* already in final state or deleted */ }
 }
 
-// ── /shush command ────────────────────────────────────────────────────────────
+// ── Misc ──────────────────────────────────────────────────────────────────────
 
-function senderName(from: { first_name: string; last_name?: string }): string {
+function fullName(from: { first_name: string; last_name?: string }): string {
   return from.last_name ? `${from.first_name} ${from.last_name}` : from.first_name;
 }
 
@@ -98,36 +115,24 @@ export function createBot(token: string): Bot {
       msg.reply_to_message?.from as Parameters<typeof parseShushCommand>[2],
     );
 
-    if (!parsed.message && !parsed.anyoneCanOpen && parsed.recipientIds.length === 0) {
+    if (!parsed.message) {
       await ctx.reply(
-        "Usage:\n• /shush @username your message\n• /shush @user1 @user2 message\n• Reply to a message → /shush your message\n• /shush message for everyone (anyone can open)",
+        "Usage: reply to a message → /shush your message\nor: /shush @username your message",
         { reply_to_message_id: msg.message_id },
       );
       return;
     }
 
-    // Require a message for normal whispers
-    if (!parsed.anyoneCanOpen && !parsed.message) {
-      await ctx.reply("Add a message after the recipient tag.", { reply_to_message_id: msg.message_id });
-      return;
-    }
-    if (!parsed.message) {
-      await ctx.reply("Add a message.", { reply_to_message_id: msg.message_id });
-      return;
-    }
-
     try { await ctx.deleteMessage(); } catch { /* no perms */ }
 
-    const label = parsed.anyoneCanOpen ? "everyone" : parsed.recipientNames.join(", ");
     const multi = parsed.recipientIds.length > 1;
-    // anyone-whisper: hide burn button at first? No — show it so group can burn it (first burner wins).
-    // Actually burn should work for anyone whispers too.
     const hideBurn = multi && !parsed.anyoneCanOpen;
+    const senderName = fullName(from);
 
     const id = saveWhisper({
       type: "text",
       senderId: from.id,
-      senderName: senderName(from),
+      senderName,
       recipientIds: parsed.recipientIds,
       recipientUsernames: parsed.recipientUsernames,
       recipientNames: parsed.recipientNames,
@@ -137,9 +142,10 @@ export function createBot(token: string): Bot {
       groupId: ctx.chat!.id,
     });
 
+    const whisper = getWhisper(id)!;
     const sent = await ctx.api.sendMessage(
       ctx.chat!.id,
-      cardUnread(label),
+      cardUnread(whisper),
       { parse_mode: "HTML", reply_markup: whisperKeyboard(id, hideBurn) },
     );
     setGroupMessageId(id, sent.message_id);
@@ -153,7 +159,7 @@ export function createBot(token: string): Bot {
     const target = msg?.reply_to_message?.from;
 
     if (!target || target.is_bot) {
-      await ctx.reply("↩️ Reply to a message first.");
+      await ctx.reply("↩️ Reply to a message first");
       return;
     }
 
@@ -162,7 +168,8 @@ export function createBot(token: string): Bot {
 
     try { await ctx.deleteMessage(); } catch { /* no perms */ }
 
-    const targetName = senderName(target);
+    const targetName = fullName(target);
+    const targetUsername = target.username ?? "";
     const groupId = ctx.chat!.id;
 
     setPending(from.id, { targetId: target.id, targetName, groupId });
@@ -196,23 +203,21 @@ export function createBot(token: string): Bot {
     if (!msg?.text || !ctx.me?.username || ctx.chat?.type === "private") return next();
 
     const parsed = parseWhisperText(msg, ctx.me.username);
-    if (!parsed || (!parsed.anyoneCanOpen && parsed.recipientIds.length === 0)) return next();
-    if (!parsed.message && !parsed.anyoneCanOpen) return next();
-    if (!parsed.message) return next();
+    if (!parsed || !parsed.message) return next();
+    if (!parsed.anyoneCanOpen && parsed.recipientIds.length === 0) return next();
 
     const from = msg.from;
     if (!from) return next();
 
     try { await ctx.deleteMessage(); } catch { /* no perms */ }
 
-    const label = parsed.anyoneCanOpen ? "everyone" : parsed.recipientNames.join(", ");
     const multi = parsed.recipientIds.length > 1;
     const hideBurn = multi && !parsed.anyoneCanOpen;
 
     const id = saveWhisper({
       type: "text",
       senderId: from.id,
-      senderName: senderName(from),
+      senderName: fullName(from),
       recipientIds: parsed.recipientIds,
       recipientUsernames: parsed.recipientUsernames,
       recipientNames: parsed.recipientNames,
@@ -222,9 +227,10 @@ export function createBot(token: string): Bot {
       groupId: ctx.chat!.id,
     });
 
+    const whisper = getWhisper(id)!;
     const sent = await ctx.api.sendMessage(
       ctx.chat!.id,
-      cardUnread(label),
+      cardUnread(whisper),
       { parse_mode: "HTML", reply_markup: whisperKeyboard(id, hideBurn) },
     );
     setGroupMessageId(id, sent.message_id);
@@ -248,13 +254,14 @@ export function createBot(token: string): Bot {
     clearPending(from.id);
 
     const fileId = (ctx.message as Message.VoiceMessage).voice.file_id;
-    const name = senderName(from);
+    const senderName = fullName(from);
+    const senderUsername = from.username ?? "";
 
     try {
       await ctx.api.sendVoice(
         pending.targetId,
         fileId,
-        { caption: `🎙 <b>Voice message from ${esc(name)}</b>`, parse_mode: "HTML" },
+        { caption: `🎙 <b>Voice message from ${esc(senderName)}</b>`, parse_mode: "HTML" },
       );
       await ctx.reply("✅ Delivered.");
 
@@ -262,10 +269,10 @@ export function createBot(token: string): Bot {
       try {
         await ctx.api.sendMessage(
           pending.groupId,
-          `🎙 ${linkName(pending.targetName, pending.targetId)}, you have a voice whisper from ${linkName(name, from.id)} — check your DM with the bot.`,
+          `🎙 ${linkName(pending.targetName, pending.targetId)}, you have a voice whisper from ${linkName(senderName, from.id, senderUsername)} — check your DM with the bot.`,
           { parse_mode: "HTML" },
         );
-      } catch { /* group message is best-effort */ }
+      } catch { /* best-effort */ }
     } catch {
       await ctx.reply("⚠️ Can't reach them.\nThey need to start the bot in DM first.");
     }
@@ -293,7 +300,7 @@ export function createBot(token: string): Bot {
     const clicker = ctx.from!;
     const clickerId = clicker.id;
     const clickerUsername = (clicker.username ?? "").toLowerCase();
-    const clickerName = senderName(clicker);
+    const clickerName = fullName(clicker);
 
     const { yes: canAccess, byId } = isRecipient(whisper, clickerId, clickerUsername);
 
@@ -311,7 +318,7 @@ export function createBot(token: string): Bot {
           ctx,
           whisper.groupId,
           whisper.groupMessageId,
-          `${linkName(clickerName, clickerId)} burnt this 🔥`,
+          `${linkName(clickerName, clickerId, clickerUsername)} burnt this whisper 🔥`,
         );
       }
       return;
@@ -336,36 +343,31 @@ export function createBot(token: string): Bot {
     // ── Update group card ─────────────────────────────────────────────────────
     if (!whisper.groupMessageId) return;
 
-    const label = whisper.anyoneCanOpen ? "everyone" : whisper.recipientNames.join(", ");
     const multi = whisper.recipientIds.length > 1;
     const hideBurn = multi && !whisper.anyoneCanOpen;
 
     if (whisper.anyoneCanOpen) {
-      // Anyone whisper — stays open, accumulates readers
+      // Anyone-whisper: stays open, accumulates readers
       await editCard(
         ctx,
         whisper.groupId,
         whisper.groupMessageId,
-        cardPartialRead(label, whisper),
-        whisperKeyboard(id, false), // always show burn for anyone-whisper
+        cardPartialRead(whisper),
+        whisperKeyboard(id, false),
       );
     } else if (allOpened(whisper)) {
       // All named recipients have read it
-      await editCard(
-        ctx,
-        whisper.groupId,
-        whisper.groupMessageId,
-        multi
-          ? `📖 Whisper read\n<i>Read by: ${linkedOpeners(whisper)}</i>`
-          : `${linkName(clickerName, clickerId)} read this 📖`,
-      );
+      const finalText = multi
+        ? `📖 Whisper read\n<i>Read by: ${linkedOpeners(whisper)}</i>`
+        : `${linkName(clickerName, clickerId, clickerUsername)} read this whisper 📖`;
+      await editCard(ctx, whisper.groupId, whisper.groupMessageId, finalText);
     } else {
       // Partially read (multi only)
       await editCard(
         ctx,
         whisper.groupId,
         whisper.groupMessageId,
-        cardPartialRead(label, whisper),
+        cardPartialRead(whisper),
         whisperKeyboard(id, hideBurn),
       );
     }
