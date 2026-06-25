@@ -108,7 +108,6 @@ export function createBot(token: string): Bot {
     const parsed = parseShushCommand(msg.text, msg.entities ?? [], replyFrom);
 
     if (!parsed.message) {
-      // Differentiate: we know who the target is but no message was typed
       const hasTarget = parsed.recipientIds.length > 0 || replyFrom;
       await ctx.reply(
         hasTarget
@@ -137,6 +136,11 @@ export function createBot(token: string): Bot {
       groupId: ctx.chat!.id,
     });
 
+    logger.info(
+      { whisperId: id, senderId: from.id, type: "text", recipientCount: parsed.recipientIds.length, anyoneCanOpen: parsed.anyoneCanOpen, groupId: ctx.chat!.id },
+      "whisper:created",
+    );
+
     const whisper = getWhisper(id)!;
     const sent = await ctx.api.sendMessage(
       ctx.chat!.id,
@@ -158,11 +162,9 @@ export function createBot(token: string): Bot {
     const text = textMsg?.text ?? "";
     const entities = textMsg?.entities ?? [];
 
-    // Find the /whispervoice command entity
     const cmdEntity = entities.find((e) => e.type === "bot_command" && e.offset === 0);
     const afterCmd = cmdEntity ? cmdEntity.offset + cmdEntity.length : text.indexOf(" ");
 
-    // Look for the first @mention after the command
     let targetId = -1;
     let targetUsername = "";
     let targetName = "";
@@ -170,7 +172,7 @@ export function createBot(token: string): Bot {
 
     for (const e of entities) {
       if (e.offset < afterCmd) continue;
-      if (text.slice(lastOffset, e.offset).trim()) break; // non-whitespace gap
+      if (text.slice(lastOffset, e.offset).trim()) break;
 
       if (e.type === "mention") {
         targetUsername = text.slice(e.offset + 1, e.offset + e.length).toLowerCase();
@@ -184,7 +186,6 @@ export function createBot(token: string): Bot {
       }
     }
 
-    // If no mention, fall back to reply
     if (targetId === -1 && !targetUsername) {
       const target = msg?.reply_to_message?.from;
       if (!target || target.is_bot) {
@@ -200,6 +201,11 @@ export function createBot(token: string): Bot {
 
     const groupId = ctx.chat!.id;
     setPending(from.id, { targetId, targetUsername, targetName, groupId });
+
+    logger.info(
+      { senderId: from.id, targetId, targetUsername: targetUsername || undefined, groupId, mode: targetId > 0 ? "reply" : "mention" },
+      "voice:pending_set",
+    );
 
     let dmSent = false;
     try {
@@ -217,6 +223,7 @@ export function createBot(token: string): Bot {
         try { await ctx.api.deleteMessage(groupId, notice.message_id); } catch { /* ignore */ }
       }, 5000);
     } else {
+      logger.warn({ senderId: from.id, groupId }, "voice:dm_failed sender has not started bot");
       await ctx.api.sendMessage(
         groupId,
         `⚠️ ${from.first_name}, start the bot in DM first — tap @${ctx.me.username} → Start`,
@@ -231,7 +238,6 @@ export function createBot(token: string): Bot {
 
     const parsed = parseWhisperText(msg, ctx.me.username);
     if (!parsed || !parsed.message) return next();
-    // Ignore if message looks like a command (e.g. template pasted from Examples Voice button)
     if (parsed.message.startsWith("/")) return next();
     if (!parsed.anyoneCanOpen && parsed.recipientIds.length === 0) return next();
 
@@ -255,6 +261,11 @@ export function createBot(token: string): Bot {
       voiceFileId: "",
       groupId: ctx.chat!.id,
     });
+
+    logger.info(
+      { whisperId: id, senderId: from.id, type: "text", recipientCount: parsed.recipientIds.length, anyoneCanOpen: parsed.anyoneCanOpen, groupId: ctx.chat!.id },
+      "whisper:created",
+    );
 
     const whisper = getWhisper(id)!;
     const sent = await ctx.api.sendMessage(
@@ -287,7 +298,7 @@ export function createBot(token: string): Bot {
     const senderUsername = from.username ?? "";
 
     if (pending.targetId > 0) {
-      // ── Direct relay (reply flow): target ID known, DM immediately ──────────
+      // Direct relay — target ID known from reply
       try {
         await ctx.api.sendVoice(
           pending.targetId,
@@ -295,6 +306,10 @@ export function createBot(token: string): Bot {
           { caption: `🎙 <b>Voice message from ${esc(senderName)}</b>`, parse_mode: "HTML" },
         );
         await ctx.reply("✅ Delivered.");
+        logger.info(
+          { senderId: from.id, targetId: pending.targetId, groupId: pending.groupId, mode: "reply" },
+          "voice:delivered",
+        );
         try {
           await ctx.api.sendMessage(
             pending.groupId,
@@ -302,11 +317,12 @@ export function createBot(token: string): Bot {
             { parse_mode: "HTML" },
           );
         } catch { /* best-effort */ }
-      } catch {
+      } catch (err) {
+        logger.warn({ senderId: from.id, targetId: pending.targetId, err }, "voice:delivery_failed");
         await ctx.reply("⚠️ Can't reach them.\nThey need to start the bot in DM first.");
       }
     } else {
-      // ── Group card flow (@mention, no ID): create a card the recipient taps ─
+      // @mention flow — create a group card; voice delivered when recipient taps Open
       const id = saveWhisper({
         type: "voice",
         senderId: from.id,
@@ -319,6 +335,11 @@ export function createBot(token: string): Bot {
         voiceFileId: fileId,
         groupId: pending.groupId,
       });
+
+      logger.info(
+        { whisperId: id, senderId: from.id, targetUsername: pending.targetUsername, groupId: pending.groupId, mode: "mention" },
+        "voice:card_created",
+      );
 
       const whisper = getWhisper(id)!;
       const sent = await ctx.api.sendMessage(
@@ -342,6 +363,7 @@ export function createBot(token: string): Bot {
     const whisper = getWhisper(id);
 
     if (!whisper) {
+      logger.info({ whisperId: id, action: "expired" }, "whisper:expired");
       await ctx.answerCallbackQuery({ text: "⏳ Whisper expired.", show_alert: true });
       return;
     }
@@ -357,6 +379,7 @@ export function createBot(token: string): Bot {
 
     const { yes: canAccess, byId } = isRecipient(whisper, clickerId, clickerUsername);
     if (!canAccess) {
+      logger.info({ whisperId: id, clickerId, action: "rejected" }, "whisper:not_for_user");
       await ctx.answerCallbackQuery({ text: "🚫 Not for you.", show_alert: true });
       return;
     }
@@ -364,6 +387,7 @@ export function createBot(token: string): Bot {
     // ── Burn ─────────────────────────────────────────────────────────────────
     if (isBurn) {
       markBurned(id);
+      logger.info({ whisperId: id, clickerId, action: "burn" }, "whisper:burned");
       await ctx.answerCallbackQuery({ text: "🔥 Whisper burnt.", show_alert: false });
       if (whisper.groupMessageId) {
         await editCard(
@@ -376,8 +400,9 @@ export function createBot(token: string): Bot {
       return;
     }
 
-    // ── Open ──────────────────────────────────────────────────────────────────
+    // ── Already opened ────────────────────────────────────────────────────────
     if (isOpenedBy(whisper, clickerId, clickerUsername)) {
+      logger.info({ whisperId: id, clickerId, action: "already_opened" }, "whisper:already_opened");
       await ctx.answerCallbackQuery({ text: "📖 Already opened.", show_alert: false });
       return;
     }
@@ -390,15 +415,17 @@ export function createBot(token: string): Bot {
           whisper.voiceFileId,
           { caption: `🎙 <b>Voice message from ${esc(whisper.senderName)}</b>`, parse_mode: "HTML" },
         );
-      } catch {
+      } catch (err) {
+        logger.warn({ whisperId: id, clickerId, err }, "voice:open_dm_failed");
         await ctx.answerCallbackQuery({
           text: "⚠️ Couldn't reach your DM — start the bot in DM first.",
           show_alert: true,
         });
-        return; // Don't mark as opened if delivery failed
+        return;
       }
       await ctx.answerCallbackQuery({ text: "🎙 Check your DM!", show_alert: true });
       markOpenedBy(whisper, clickerId, clickerUsername, clickerName, byId);
+      logger.info({ whisperId: id, clickerId, action: "open", type: "voice" }, "whisper:opened");
       if (whisper.groupMessageId) {
         await editCard(
           ctx,
@@ -412,6 +439,7 @@ export function createBot(token: string): Bot {
 
     // ── Text whisper ──────────────────────────────────────────────────────────
     markOpenedBy(whisper, clickerId, clickerUsername, clickerName, byId);
+    logger.info({ whisperId: id, clickerId, action: "open", type: "text" }, "whisper:opened");
 
     const message = whisper.message;
     const preview = message.length <= 200 ? message : message.slice(0, 197) + "…";
@@ -451,7 +479,7 @@ export function createBot(token: string): Bot {
   });
 
   bot.catch((err) => {
-    logger.error({ err: err.error }, "Bot error");
+    logger.error({ err: err.error }, "bot:uncaught_error");
   });
 
   return bot;
@@ -464,19 +492,19 @@ export function startBot(token: string): void {
   bot
     .start({
       onStart: async (info) => {
-        logger.info({ username: info.username }, "WhisperBot started");
+        logger.info({ username: info.username }, "bot:started");
         try {
           await registerBotCommands(bot);
-          logger.info("Bot commands registered");
+          logger.info("bot:commands_registered");
         } catch (err) {
-          logger.warn({ err }, "Could not register bot commands");
+          logger.warn({ err }, "bot:commands_register_failed");
         }
       },
       allowed_updates: ["message", "callback_query", "my_chat_member"],
     })
     .catch((err) => {
-      logger.error({ err }, "WhisperBot crashed");
+      logger.error({ err }, "bot:crashed");
     });
 
-  logger.info("WhisperBot polling started");
+  logger.info("bot:polling_started");
 }
